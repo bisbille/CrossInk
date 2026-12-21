@@ -4,6 +4,7 @@
 #include <I18n.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 
 #include "FilenameFontSystem.h"
@@ -180,7 +181,30 @@ void EpubReaderClippingListActivity::onEnter() {
   for (size_t i = 0; i < std::min(CLIPPINGS.clippingCount(), CLIPPING_WINDOW_SIZE); ++i) {
     uiLabels[i].reserve(clippingPreview::MAX_BYTES + clippingPreview::ELLIPSIS_BYTES);
   }
+  rebuildSortedIndices();
   requestUpdate();
+}
+
+void EpubReaderClippingListActivity::rebuildSortedIndices() {
+  const size_t count = CLIPPINGS.clippingCount();
+  sortedIndices.resize(count);
+  for (size_t i = 0; i < count; ++i) sortedIndices[i] = i;
+  // Display order only; ClippingStore itself stays in arrival order so sync
+  // upload (which streams records by on-disk position) is never affected.
+  std::stable_sort(sortedIndices.begin(), sortedIndices.end(), [](const size_t a, const size_t b) {
+    const Clipping* ca = CLIPPINGS.clippingAt(a);
+    const Clipping* cb = CLIPPINGS.clippingAt(b);
+    if (!ca || !cb) return false;
+    if (ca->spineIndex != cb->spineIndex) return ca->spineIndex < cb->spineIndex;
+    const uint32_t sa = clippingHasSourceRange(*ca) ? ca->sourceStart : UINT32_MAX;
+    const uint32_t sb = clippingHasSourceRange(*cb) ? cb->sourceStart : UINT32_MAX;
+    return sa < sb;
+  });
+}
+
+size_t EpubReaderClippingListActivity::storeIndexForDisplay(const int displayIndex) const {
+  if (displayIndex < 0 || static_cast<size_t>(displayIndex) >= sortedIndices.size()) return SIZE_MAX;
+  return sortedIndices[static_cast<size_t>(displayIndex)];
 }
 
 int EpubReaderClippingListActivity::getDetailTextWidth() const {
@@ -229,7 +253,7 @@ void EpubReaderClippingListActivity::closeDetail() {
 void EpubReaderClippingListActivity::jumpToSelectedClipping() {
   if (selectedIndex < 0 || selectedIndex >= static_cast<int>(CLIPPINGS.clippingCount())) return;
 
-  const Clipping* clipping = CLIPPINGS.clippingAt(static_cast<size_t>(selectedIndex));
+  const Clipping* clipping = CLIPPINGS.clippingAt(storeIndexForDisplay(selectedIndex));
   if (!clipping) return;
   setResult(ClippingJumpResult{clipping->spineIndex, clipping->startPage, clipping->pageCount, clipping->paragraphIndex,
                                static_cast<uint16_t>(selectedIndex)});
@@ -241,7 +265,7 @@ void EpubReaderClippingListActivity::openSelectedDetail() {
 
   std::string text;
   text.reserve(CLIPPING_TEXT_MAX);
-  if (!CLIPPINGS.readClippingText(static_cast<size_t>(selectedIndex), text)) {
+  if (!CLIPPINGS.readClippingText(storeIndexForDisplay(selectedIndex), text)) {
     text.clear();
   }
   buildOneLineSnippetText(text, detailText);
@@ -268,7 +292,8 @@ void EpubReaderClippingListActivity::rebuildDetailLayoutIfNeeded() {
 void EpubReaderClippingListActivity::deleteSelectedClipping() {
   if (selectedIndex < 0 || selectedIndex >= static_cast<int>(CLIPPINGS.clippingCount())) return;
 
-  if (!CLIPPINGS.removeClippingAt(static_cast<size_t>(selectedIndex))) return;
+  if (!CLIPPINGS.removeClippingAt(storeIndexForDisplay(selectedIndex))) return;
+  rebuildSortedIndices();
 
   detailMode = false;
   detailText.clear();
@@ -288,7 +313,7 @@ void EpubReaderClippingListActivity::deleteSelectedClipping() {
 void EpubReaderClippingListActivity::showClippingActionMenu(const bool ignoreInitialConfirmRelease) {
   if (selectedIndex < 0 || selectedIndex >= static_cast<int>(CLIPPINGS.clippingCount())) return;
 
-  const Clipping* selectedClipping = CLIPPINGS.clippingAt(static_cast<size_t>(selectedIndex));
+  const Clipping* selectedClipping = CLIPPINGS.clippingAt(storeIndexForDisplay(selectedIndex));
   if (!selectedClipping) return;
   const char* title = selectedClipping->chapterTitle[0] != '\0' ? selectedClipping->chapterTitle : tr(STR_CLIPPINGS);
   const uint16_t selectedSpineIndex = selectedClipping->spineIndex;
@@ -316,12 +341,15 @@ void EpubReaderClippingListActivity::showClippingActionMenu(const bool ignoreIni
           return;
         }
 
-        for (size_t i = 0; i < CLIPPINGS.clippingCount(); ++i) {
-          const Clipping* clipping = CLIPPINGS.clippingAt(i);
+        // Re-derive the display order fresh: time has passed while the confirm
+        // dialog was open, so the cached sortedIndices may be stale.
+        rebuildSortedIndices();
+        for (size_t k = 0; k < sortedIndices.size(); ++k) {
+          const Clipping* clipping = CLIPPINGS.clippingAt(sortedIndices[k]);
           if (!clipping) continue;
           if (clipping->spineIndex == selectedSpineIndex && clipping->startPage == selectedStartPage &&
               clipping->startWordIndex == selectedStartWordIndex && clipping->timestamp == selectedTimestamp) {
-            selectedIndex = static_cast<int>(i);
+            selectedIndex = static_cast<int>(k);
             deleteSelectedClipping();
             return;
           }
@@ -541,8 +569,9 @@ void EpubReaderClippingListActivity::buildListScreen(UiApp::ScreenType& screen) 
   const int end = std::min({static_cast<int>(count), static_cast<int>(uiItems.size()), topIndex + visibleRows});
   for (int i = topIndex; i < end; ++i) {
     const size_t slot = static_cast<size_t>(i - topIndex);
-    CLIPPINGS.readClippingPreview(static_cast<size_t>(i), uiLabels[slot]);
-    const Clipping* clipping = CLIPPINGS.clippingAt(static_cast<size_t>(i));
+    const size_t storeIndex = storeIndexForDisplay(i);
+    CLIPPINGS.readClippingPreview(storeIndex, uiLabels[slot]);
+    const Clipping* clipping = CLIPPINGS.clippingAt(storeIndex);
     fui::ListItem& item = uiItems[static_cast<size_t>(i)];
     item = fui::ListItem{};
     item.label = uiLabels[slot].c_str();
@@ -575,7 +604,7 @@ void EpubReaderClippingListActivity::renderDetail() {
 
   const char* chapter = tr(STR_CLIPPINGS);
   const Clipping* selectedClipping =
-      selectedIndex >= 0 ? CLIPPINGS.clippingAt(static_cast<size_t>(selectedIndex)) : nullptr;
+      selectedIndex >= 0 ? CLIPPINGS.clippingAt(storeIndexForDisplay(selectedIndex)) : nullptr;
   if (selectedClipping && selectedClipping->chapterTitle[0] != '\0') {
     chapter = selectedClipping->chapterTitle;
   }

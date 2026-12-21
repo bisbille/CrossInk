@@ -4,3 +4,8 @@
 assets/hyphenation/patterns/*.tex -text -whitespace
 assets/hyphenation-extra/patterns/*.tex -text -whitespace
 assets/hyphenation-extra/licenses/*.txt -text -whitespace
+
+# git apply runs these against a non-git libdep checkout (no repo context to
+# normalize line endings), so they must stay byte-identical to what they were
+# authored with regardless of the local core.autocrlf setting.
+scripts/sdfat_patches/*.patch -text

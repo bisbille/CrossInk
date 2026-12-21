@@ -42,6 +42,9 @@ class EpubReaderClippingListActivity final : public Activity {
   int topIndex = 0;
   std::vector<freeink::ui::ListItem> uiItems;
   std::array<std::string, CLIPPING_WINDOW_SIZE> uiLabels;
+  // Display order only: maps a visible row position to the clipping's real
+  // index in ClippingStore, which stays in arrival order for sync/upload.
+  std::vector<size_t> sortedIndices;
 
   static void listScreen(UiApp::ScreenType& screen, void* user);
   static void onRowEvent(const freeink::ui::ActionEvent& event, void* user);
@@ -57,4 +60,6 @@ class EpubReaderClippingListActivity final : public Activity {
   void rebuildDetailLayoutIfNeeded();
   void showClippingActionMenu(bool ignoreInitialConfirmRelease);
   void renderDetail();
+  void rebuildSortedIndices();
+  size_t storeIndexForDisplay(int displayIndex) const;
 };

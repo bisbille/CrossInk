@@ -16,6 +16,7 @@
 
 ### Changed
 
+- Clippings in the EPUB reader's Extracts list now display sorted by position in the book (chapter, then location) instead of creation order.
 - Render EPUB and BMP images faster on ESP32-S3 readers, including when decoding images for the first time (adapted from CrossPoint #4575).
 - Use the screen's measured gray levels for unfiltered book covers and custom sleep images where supported (adapted from CrossPoint #4774).
 - Reduce screen flicker during font and plugin downloads, Calibre transfers, and firmware updates by refreshing only the changing area on supported displays (adapted from CrossPoint #4799).
