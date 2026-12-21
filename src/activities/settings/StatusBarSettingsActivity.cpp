@@ -49,6 +49,8 @@ constexpr ReaderStatusBarItem pickerItems[] = {
     ReaderStatusBarItem::TimeLeftChapter,
     ReaderStatusBarItem::ChapterPageCount,
     ReaderStatusBarItem::StablePageNumber,
+    ReaderStatusBarItem::BookExactPageCount,
+    ReaderStatusBarItem::BookStablePageNumber,
     ReaderStatusBarItem::BookProgressPercentage,
     ReaderStatusBarItem::ChapterProgressPercentage,
     ReaderStatusBarItem::TitleBook,
@@ -78,6 +80,10 @@ std::string itemLabel(const ReaderStatusBarItem item) {
       return tr(STR_CHAPTER_PAGE_COUNT);
     case ReaderStatusBarItem::StablePageNumber:
       return tr(STR_STABLE_PAGE_NUMBERS);
+    case ReaderStatusBarItem::BookExactPageCount:
+      return tr(STR_BOOK_EXACT_PAGE_COUNT);
+    case ReaderStatusBarItem::BookStablePageNumber:
+      return tr(STR_BOOK_STABLE_PAGE_NUMBER);
     case ReaderStatusBarItem::BookProgressPercentage:
       return tr(STR_BOOK_PROGRESS_PERCENTAGE);
     case ReaderStatusBarItem::ChapterProgressPercentage:
@@ -613,6 +619,10 @@ void StatusBarSettingsActivity::render(RenderLock&&) {
     content.chapterPageCount = 32;
     content.stablePage = 120;
     content.stablePageCount = 540;
+    content.exactBookPage = 118;
+    content.exactBookPageCount = 536;
+    content.stableWordPage = 112;
+    content.stableWordPageCount = 512;
     content.bookTitle = tr(STR_EXAMPLE_BOOK);
     content.chapterTitle = tr(STR_EXAMPLE_CHAPTER);
     content.timeLeftBook = "3h 40m";

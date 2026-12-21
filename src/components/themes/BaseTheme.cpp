@@ -962,6 +962,14 @@ void BaseTheme::drawReaderStatusBar(const GfxRenderer& renderer, const ReaderSta
         if (!content.showProgress || content.stablePageCount <= 0 || content.stablePage <= 0) return nullptr;
         snprintf(scratch, len, "%d/%d", content.stablePage, content.stablePageCount);
         return scratch;
+      case ReaderStatusBarItem::BookExactPageCount:
+        if (!content.showProgress || content.exactBookPageCount <= 0 || content.exactBookPage <= 0) return nullptr;
+        snprintf(scratch, len, "%d/%d", content.exactBookPage, content.exactBookPageCount);
+        return scratch;
+      case ReaderStatusBarItem::BookStablePageNumber:
+        if (!content.showProgress || content.stableWordPageCount <= 0 || content.stableWordPage <= 0) return nullptr;
+        snprintf(scratch, len, "%d/%d", content.stableWordPage, content.stableWordPageCount);
+        return scratch;
       case ReaderStatusBarItem::BookProgressPercentage:
         if (!content.showProgress) return nullptr;
         snprintf(scratch, len, "%.*f%%", static_cast<int>(config.percentageFormat),

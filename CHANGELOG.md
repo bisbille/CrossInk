@@ -2,6 +2,7 @@
 
 ### Added
 
+- Add optional **Exact Page Count** and **Local Stable Page Number** items to either EPUB reader status bar. Exact Page Count shows the real page total once Prepare Books While Charging has fully laid out the book for your current settings. Local Stable Page Number is based on word counts instead, so it survives font, margin and layout changes, for any EPUB even without official stable page numbers.
 - **Sync Books** now also fetches up to five recent remote EPUB positions, including books you have not opened on this reader yet. Open a matching book later, even offline, to choose whether to continue from the remote position (Discussion #1047).
 - Set up to two custom HTTP headers per OPDS server for catalogs protected by services like Cloudflare Access (adapted from CrossPoint #3016).
 - Use **Settings > System > Advanced > SD Debug Logging** to collect CrossInk logs on the SD card without USB serial. Recording stops after 30 minutes of awake use or when the log reaches its size limit.
