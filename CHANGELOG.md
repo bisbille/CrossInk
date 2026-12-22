@@ -1,3 +1,9 @@
+## [Unreleased]
+
+### Changed
+
+- Clippings in the EPUB reader's Extracts list now display sorted by position in the book (chapter, then location) instead of creation order.
+
 ## [v2.1.0] - 2026-12-14
 
 ### Added
