@@ -25,6 +25,7 @@
 #include "BookPageEstimate.h"
 #include "BookReadingSpeed.h"
 #include "BookReadingStats.h"
+#include "BookSearchSelection.h"
 #include "BookmarkStore.h"
 #include "DailyReadingStats.h"
 #include "DeferredGrayscale.h"
@@ -413,6 +414,8 @@ class EpubReaderActivity final : public Activity {
   bool touchReaderPreviewAllocationAttempted = false;
 #endif
   uint16_t pendingClippingIndex = UINT16_MAX;
+  // Kept across a search result jump so Back from the chapter can show the same matches again.
+  BookSearchSelection bookSearchSelection;
   bool pendingScreenshot = false;
   static constexpr uint32_t NO_PENDING_SAVE_ERROR = static_cast<uint32_t>(StrId::_COUNT);
   std::atomic<uint32_t> pendingSyncSaveError{NO_PENDING_SAVE_ERROR};

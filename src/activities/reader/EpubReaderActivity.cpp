@@ -52,6 +52,8 @@
 #include "../settings/KOReaderSettingsActivity.h"
 #include "AutoPageTurnInterval.h"
 #include "BookFontSystem.h"
+#include "BookSearchActivity.h"
+#include "BookSearchSelection.h"
 #include "BookStatsActivity.h"
 #include "BookStatsTracking.h"
 #include "ClipAdvanceCollector.h"
@@ -98,6 +100,7 @@
 #include "activities/settings/StatusBarSettingsActivity.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "activities/util/IntervalSelectionActivity.h"
+#include "activities/util/KeyboardEntryActivity.h"
 #include "clippings/ClippingHighlightGeometry.h"
 #include "clippings/ClippingMatchTracker.h"
 #include "clippings/ClippingTextMatcher.h"
@@ -4855,6 +4858,77 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuAction action, const 
         } else {
           requestUpdate();
         }
+      });
+      break;
+    }
+    case EpubReaderMenuAction::SEARCH_BOOK: {
+      pauseReadingPaceTimer("book_search_query");
+      auto keyboard = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_SEARCH));
+      if (!keyboard) {
+        LOG_ERR("ERS", "OOM: search keyboard");
+        resumeReadingPaceTimer("book_search_query_oom");
+        requestUpdate();
+        break;
+      }
+      startActivityForResult(std::move(keyboard), [this, returnToReaderMenu](const ActivityResult& result) {
+        const std::string queryText = result.isCancelled ? std::string() : std::get<KeyboardResult>(result.data).text;
+        if (queryText.empty()) {
+          resumeReadingPaceTimer("book_search_query_cancel");
+          if (returnToReaderMenu) {
+            openReaderMenu();
+          } else {
+            requestUpdate();
+          }
+          return;
+        }
+        // This menu item always starts a fresh search; drop any list kept from an
+        // earlier one so the new query can't be answered with stale results.
+        bookSearchSelection.releaseList();
+        auto search = makeUniqueNoThrow<BookSearchActivity>(renderer, mappedInput, epub, queryText, &bookSearchSelection);
+        if (!search) {
+          LOG_ERR("ERS", "OOM: book search activity");
+          resumeReadingPaceTimer("book_search_oom");
+          requestUpdate();
+          return;
+        }
+        pauseReadingPaceTimer("book_search");
+        startActivityForResult(std::move(search), [this, returnToReaderMenu](const ActivityResult& searchResult) {
+          if (!searchResult.isCancelled) {
+            const auto& bm = std::get<BookmarkResult>(searchResult.data);
+            RenderLock lock(*this);
+            clearFootnotePreviewState();
+            if (section && currentSpineIndex == bm.spineIndex) {
+              bool resolved = false;
+              const uint16_t fallbackPage =
+                  pageFromStoredProgress(bm.progress, static_cast<uint16_t>(section->estimatedTotalPages()));
+              if (bm.paragraphIndex != UINT16_MAX) {
+                section->currentPage = resolveParagraphJumpPage(*section, bm.paragraphIndex, fallbackPage);
+                resolved = true;
+              }
+              if (!resolved) {
+                section->currentPage = fallbackPage;
+              }
+              nextPageNumber = section->currentPage;
+              pendingPercentJump = false;
+              pendingParagraphIndex = UINT16_MAX;
+            } else {
+              currentSpineIndex = bm.spineIndex;
+              pendingSpineProgress = bm.progress;
+              pendingParagraphIndex = bm.paragraphIndex;
+              pendingPercentJump = true;
+              section.reset();
+            }
+            armReadingPaceWarmup("book_search_jump");
+            pauseReadingPaceTimer("book_search_jump");
+          } else {
+            resumeReadingPaceTimer("book_search_cancel");
+            if (returnToReaderMenu) {
+              openReaderMenu();
+              return;
+            }
+          }
+          requestUpdate();
+        });
       });
       break;
     }
