@@ -1839,6 +1839,8 @@ void CrossPointWebServer::handleGetStatusBars() const {
   doc["bookWpmPreview"] = wpmPreview;
   addOption(ReaderStatusBarItem::ChapterPageCount, tr(STR_CHAPTER_PAGE_COUNT));
   addOption(ReaderStatusBarItem::StablePageNumber, tr(STR_STABLE_PAGE_NUMBERS));
+  addOption(ReaderStatusBarItem::BookExactPageCount, tr(STR_BOOK_EXACT_PAGE_COUNT));
+  addOption(ReaderStatusBarItem::BookStablePageNumber, tr(STR_BOOK_STABLE_PAGE_NUMBER));
   addOption(ReaderStatusBarItem::BookProgressPercentage, tr(STR_BOOK_PROGRESS_PERCENTAGE));
   addOption(ReaderStatusBarItem::ChapterProgressPercentage, tr(STR_CHAPTER_PROGRESS_PERCENTAGE));
   addOption(ReaderStatusBarItem::TitleBook, combined(tr(STR_TITLE), tr(STR_BOOK)).c_str());

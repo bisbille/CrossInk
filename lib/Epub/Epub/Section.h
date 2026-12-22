@@ -155,6 +155,8 @@ class Section {
   }
   uint16_t pageCount = 0;
   int currentPage = 0;
+  // Visible word tokens from the most recent build in this process; not persisted on disk.
+  uint32_t lastBuildWordCount = 0;
 
   explicit Section(const std::shared_ptr<Epub>& epub, int spineIndex, GfxRenderer& renderer,
                    const char* cacheSuffix = "");

@@ -102,6 +102,21 @@ TEST(ReaderStatusBarConfig, WpmItemsUseStableIdsAndStayReaderOnly) {
   EXPECT_FALSE(validDisplayStatusBarItemValue(static_cast<int>(item), true));
 }
 
+TEST(ReaderStatusBarConfig, BookExactPageCountUsesStableIdAndStaysReaderOnly) {
+  constexpr auto item = ReaderStatusBarItem::BookExactPageCount;
+  EXPECT_EQ(static_cast<int>(item), 14);
+  EXPECT_TRUE(validReaderStatusBarItemValue(static_cast<int>(item), false));
+  EXPECT_FALSE(validDisplayStatusBarItemValue(static_cast<int>(item), true));
+}
+
+TEST(ReaderStatusBarConfig, BookStablePageNumberUsesStableIdAndStaysReaderOnly) {
+  constexpr auto item = ReaderStatusBarItem::BookStablePageNumber;
+  EXPECT_EQ(static_cast<int>(item), 15);
+  EXPECT_EQ(static_cast<int>(ReaderStatusBarItem::Count), 16);
+  EXPECT_TRUE(validReaderStatusBarItemValue(static_cast<int>(item), false));
+  EXPECT_FALSE(validDisplayStatusBarItemValue(static_cast<int>(item), true));
+}
+
 TEST(ReaderStatusBarConfig, WebPayloadRoundTripsBothBarsWithDuplicates) {
   ReaderStatusBarConfig top;
   top.slots = {ReaderStatusBarItem::Clock,

@@ -1975,6 +1975,7 @@ bool Section::finalizeBuild() {
   }();
   lastImagesWereSuppressed_ = lastImagesWereSuppressed_ || build_->parser->wasLowMemoryFallbackTriggered();
   lastLayoutAbortedForLowMemory_ = lastLayoutAbortedForLowMemory_ || build_->parser->wasLowMemoryAbortTriggered();
+  const uint32_t finishedWordCount = build_->parser->getWordsLaidOut();
   if (!success || build_->pageCompletionFailed) {
     LOG_ERR("SCT", "Failed to finalize parser output");
     abandonBuild();
@@ -2032,6 +2033,7 @@ bool Section::finalizeBuild() {
   partialPageCount_ = 0;
   partialProtectedImageUnits_ = 0;
   pageCount = builtPageCount_;
+  lastBuildWordCount = finishedWordCount;
   return true;
 }
 

@@ -1,5 +1,9 @@
 ## [Unreleased]
 
+### Added
+
+- Add optional **Exact Page Count** and **Local Stable Page Number** items to either EPUB reader status bar. Exact Page Count shows the real page total once Prepare Books While Charging has fully laid out the book for your current settings. Local Stable Page Number is based on word counts instead, so it survives font, margin and layout changes, for any EPUB even without official stable page numbers.
+
 ### Changed
 
 - Clippings in the EPUB reader's Extracts list now display sorted by position in the book (chapter, then location) instead of creation order.

@@ -7,6 +7,7 @@
 #if !CROSSINK_SCALABLE_FONTS
 #include <DropCapStrikeCache.h>
 #endif
+#include <Epub/BookPageTable.h>
 #include <Epub/Page.h>
 #include <Epub/PageCountEstimator.h>
 #include <Epub/PreparedEpubLayout.h>
@@ -45,6 +46,7 @@
 #include <new>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "../settings/DictionarySelectActivity.h"
 #include "../settings/KOReaderSettingsActivity.h"
@@ -9426,6 +9428,45 @@ void EpubReaderActivity::renderStatusBar(const bool onlyChapterCountBars) const 
     referencePageCount = 0;
   }
 
+  // Exact book-wide page count: only available once charging-prep has built the page table.
+  int exactBookPage = 0;
+  int exactBookPageCount = 0;
+  if (!activeFootnotePreview && uses(ReaderStatusBarItem::BookExactPageCount)) {
+    const auto viewport = computeReaderViewportLayout(renderer, automaticPageTurnActive);
+    const auto spec = readerRenderSpecForProfile(SETTINGS.getReaderFontId(), viewport.viewportWidth, viewport.viewportHeight,
+                                                 buildProfileForRenderMode(normalizeRenderMode(SETTINGS.epubRenderMode)));
+    std::vector<uint16_t> exactPageCounts;
+    std::vector<uint32_t> unusedWordCounts;
+    if (book_page_table::load(*epub, spec, epub->getSpineItemsCount(), exactPageCounts, unusedWordCounts) &&
+        currentSpineIndex >= 0 && static_cast<size_t>(currentSpineIndex) < exactPageCounts.size()) {
+      uint32_t totalPages = 0;
+      uint32_t pagesBeforeCurrentSpine = 0;
+      for (size_t i = 0; i < exactPageCounts.size(); ++i) {
+        totalPages += exactPageCounts[i];
+        if (i < static_cast<size_t>(currentSpineIndex)) pagesBeforeCurrentSpine += exactPageCounts[i];
+      }
+      exactBookPage = static_cast<int>(pagesBeforeCurrentSpine) + section->currentPage + 1;
+      exactBookPageCount = static_cast<int>(totalPages);
+    }
+  }
+
+  // Local stable page number: word-count-based, survives font/margin/orientation changes.
+  int stableWordPage = 0;
+  int stableWordPageCount = 0;
+  if (!activeFootnotePreview && uses(ReaderStatusBarItem::BookStablePageNumber)) {
+    const auto viewport = computeReaderViewportLayout(renderer, automaticPageTurnActive);
+    const auto spec = readerRenderSpecForProfile(SETTINGS.getReaderFontId(), viewport.viewportWidth, viewport.viewportHeight,
+                                                 buildProfileForRenderMode(normalizeRenderMode(SETTINGS.epubRenderMode)));
+    std::vector<uint16_t> unusedPageCounts;
+    std::vector<uint32_t> localWordCounts;
+    uint32_t page = 0, pageCount32 = 0;
+    if (book_page_table::load(*epub, spec, epub->getSpineItemsCount(), unusedPageCounts, localWordCounts) &&
+        book_page_table::resolveStablePage(localWordCounts, currentSpineIndex, sectionProgress, page, pageCount32)) {
+      stableWordPage = static_cast<int>(page);
+      stableWordPageCount = static_cast<int>(pageCount32);
+    }
+  }
+
   std::string chapterTitle;
   char autoTurnLabel[96] = {};
 
@@ -9476,6 +9517,10 @@ void EpubReaderActivity::renderStatusBar(const bool onlyChapterCountBars) const 
   content.chapterPageCount = pageCount;
   content.stablePage = static_cast<int>(referencePage);
   content.stablePageCount = static_cast<int>(referencePageCount);
+  content.exactBookPage = exactBookPage;
+  content.exactBookPageCount = exactBookPageCount;
+  content.stableWordPage = stableWordPage;
+  content.stableWordPageCount = stableWordPageCount;
   const char* bookTitle = uses(ReaderStatusBarItem::TitleBook) ? epub->getTitle().c_str() : nullptr;
   if (activeFootnotePreview) {
 #if CROSSINK_APP_CAP_TOUCH
@@ -9940,6 +9985,16 @@ bool EpubReaderActivity::prepareBookWhileCharging(const std::string& path, GfxRe
   bool checkedImages = false;
   uint32_t faces = 0;
   bool canSaveReceipt = true;
+  std::vector<uint16_t> pageCounts(static_cast<size_t>(spineCount), 0);
+  std::vector<uint32_t> wordCounts(static_cast<size_t>(spineCount), 0);
+  {
+    // Seed word counts from any previous pass: a skip-rebuilt chapter never re-runs the parser.
+    std::vector<uint16_t> previousPageCounts;
+    std::vector<uint32_t> previousWordCounts;
+    if (book_page_table::load(*epub, spec, spineCount, previousPageCounts, previousWordCounts)) {
+      wordCounts = previousWordCounts;
+    }
+  }
   for (int spine = 0; spine < spineCount; ++spine) {
     if (options.isCancellationRequested()) return false;
     auto chapter = makeUniqueNoThrow<Section>(*epub, spine, renderer, sectionCacheSuffixForRenderMode(mode));
@@ -9950,6 +10005,7 @@ bool EpubReaderActivity::prepareBookWhileCharging(const std::string& path, GfxRe
     bool layoutMismatch = false;
     if (chapter->loadSectionFile(spec, &layoutMismatch) && !chapter->isPartial()) {
       canSaveReceipt &= chapter->collectPreparedFaces(faces);
+      pageCounts[static_cast<size_t>(spine)] = chapter->pageCount;
       continue;
     }
     // loadSectionFile closes its handle before returning, including for partials.
@@ -9970,9 +10026,14 @@ bool EpubReaderActivity::prepareBookWhileCharging(const std::string& path, GfxRe
       if (!chapter->buildSomeMore(0, /*singleParseStep=*/true)) return false;
     }
     canSaveReceipt &= chapter->collectPreparedFaces(faces);
+    pageCounts[static_cast<size_t>(spine)] = chapter->pageCount;
+    wordCounts[static_cast<size_t>(spine)] = chapter->lastBuildWordCount;
     LOG_INF("CHG", "Prepared chapter %d of %s", spine, path.c_str());
   }
-  if (canSaveReceipt) prepared_epub_layout::save(*epub, renderer, spec, spineCount, faces, options);
+  if (canSaveReceipt) {
+    prepared_epub_layout::save(*epub, renderer, spec, spineCount, faces, options);
+    book_page_table::save(*epub, spec, pageCounts, wordCounts);
+  }
   return true;
 }
 

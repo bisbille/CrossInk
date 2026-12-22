@@ -489,6 +489,8 @@ class ChapterHtmlSlimParser {
 
   ~ChapterHtmlSlimParser();
   uint32_t getVisibleTextLength() const { return visibleTextOffset; }
+  // Visible word tokens laid out so far; valid once finishParse() has returned true.
+  uint32_t getWordsLaidOut() const { return wordsLaidOut; }
   bool unfinishedPageStartsAfter(uint32_t offset) const {
     return currentPage && currentPageVisibleOffsetSet && currentPageVisibleOffset > offset;
   }
