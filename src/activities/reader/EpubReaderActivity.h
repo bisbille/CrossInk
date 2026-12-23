@@ -416,6 +416,19 @@ class EpubReaderActivity final : public Activity {
   uint16_t pendingClippingIndex = UINT16_MAX;
   // Kept across a search result jump so Back from the chapter can show the same matches again.
   BookSearchSelection bookSearchSelection;
+  // True from a search-result jump until the user turns a page or starts a new search;
+  // tells drawSearchHighlight() whether to look for the matched word on the current page.
+  bool searchHighlightActive = false;
+  // The search query active when searchHighlightActive was set, so the page can be
+  // re-scanned for it on every render without BookSearchActivity staying alive.
+  std::string searchHighlightQuery;
+  // A search jump landed in a chapter that was still loading; resolveSearchHighlightOnJump()
+  // runs once that chapter's section is ready, instead of right away like a same-chapter jump.
+  bool pendingSearchHighlightResolve = false;
+  // Where the user was right before the first jump of the current search session (see
+  // captureSearchOrigin()/returnToSearchOrigin()). Only meaningful while a search session is
+  // active (searchHighlightActive, or bookSearchSelection.listHits still held for reopening).
+  BookmarkResult searchOrigin;
   bool pendingScreenshot = false;
   static constexpr uint32_t NO_PENDING_SAVE_ERROR = static_cast<uint32_t>(StrId::_COUNT);
   std::atomic<uint32_t> pendingSyncSaveError{NO_PENDING_SAVE_ERROR};
@@ -597,6 +610,28 @@ class EpubReaderActivity final : public Activity {
   bool ensureGrayscaleStripScratch();
   void releaseGrayscaleStripScratch(bool force = false);
   void drawClippingHighlights(const Page& page, int fontId, int orientedMarginTop, int orientedMarginLeft) const;
+  void drawSearchHighlight(const Page& page, int fontId, int orientedMarginTop, int orientedMarginLeft) const;
+  // Looks for the picked search hit's word near section.currentPage and, if found, moves
+  // currentPage to it and sets searchHighlightActive. No-op if the hit has no context
+  // (shouldn't happen) or the word isn't found within the scan window.
+  void resolveSearchHighlightOnJump(Section& section);
+  // Shared landing logic for a BookmarkResult from BookSearchActivity, whether it is the
+  // first jump, a re-pick from the reopened results list, or a Previous/Next match step.
+  // resolveHighlight is false only when returning to searchOrigin: that page isn't a match.
+  void jumpToSearchHit(const BookmarkResult& bm, bool resolveHighlight = true);
+  // Side-button Previous/Next match while searchHighlightActive: moves bookSearchSelection.selected
+  // by one (clamped, no wraparound) and jumps to it. No-op at either end of the list.
+  void stepSearchResult(bool forward);
+  // Side-button "back to list" while searchHighlightActive: reopens BookSearchActivity on
+  // bookSearchSelection, which shows the existing list instead of rescanning the book.
+  void openSearchResultsList();
+  // Records the page the user was on right before the first jump of a search session, so
+  // canceling the reopened results list can return there instead of stranding them on
+  // whatever page they reopened the list from.
+  void captureSearchOrigin();
+  // Cancelling the reopened results list: jumps back to searchOrigin and fully ends the
+  // search session (unlike "stay here", which keeps it open for "back to list").
+  void returnToSearchOrigin();
   void renderStatusBar(bool onlyChapterCountBars = false) const;
   void refreshChapterCountStatusBars();
   int lastPresentedSpine = -1;

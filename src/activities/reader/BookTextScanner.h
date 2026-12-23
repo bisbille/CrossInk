@@ -10,6 +10,11 @@
 // Streams one chapter's XHTML and finds whole-word, case-insensitive matches
 // of a query in its visible text. Memory use is fixed: a small context ring
 // plus the hits themselves, never the chapter.
+//
+// The query can use '*' for a free (zero or more characters, bounded by
+// MAX_WILDCARD_SPAN) run and '^' for exactly one arbitrary character. A
+// leading/trailing '*' also drops the whole-word boundary check on that
+// side, since the match can then start or end mid-word.
 class BookTextScanner final : public Print {
  public:
   struct Hit {
@@ -24,6 +29,10 @@ class BookTextScanner final : public Print {
 
   static constexpr size_t MAX_HITS = 200;
   static constexpr size_t MAX_QUERY_BYTES = 64;
+  // How far a '*' may stretch before a match attempt is abandoned. Keeps a
+  // wildcard hit's snippet about as local as a plain one's, and bounds how far
+  // the ring buffer's context lookback below has to reach back for it.
+  static constexpr uint32_t MAX_WILDCARD_SPAN = 48;
 
   // Returns false when the query is empty or too long to search.
   bool setQuery(const std::string& query);
@@ -50,6 +59,7 @@ class BookTextScanner final : public Print {
   void feed(uint8_t c);
   void handleTagEnd();
   void emit(uint8_t c);
+  void advanceMatch(uint8_t folded);
   void emitBoundary();
   void flushEntity(bool terminated);
   void confirmCandidate(bool nextIsWordChar);
@@ -57,8 +67,13 @@ class BookTextScanner final : public Print {
   void closePending();
   uint8_t ringAt(uint32_t absolute) const { return ring[absolute % RING]; }
 
-  std::string query;  // ASCII-lowercased
-  std::vector<uint8_t> failure;
+  // Query split on '*' into literal/'^'-wildcard segments searched one after another
+  // (ASCII-lowercased), each with its own KMP failure table. A query without '*' is
+  // just one segment, matched exactly as before wildcards existed.
+  std::vector<std::string> segments;
+  std::vector<std::vector<uint8_t>> segmentFailure;
+  bool leadingWildcard = false;
+  bool trailingWildcard = false;
 
   // Per chapter.
   uint16_t spine = 0;
@@ -80,7 +95,14 @@ class BookTextScanner final : public Print {
   uint8_t ring[RING] = {};
   uint32_t emitted = 0;
   uint32_t blockStart = 0;  // emitted count at the current block's start
-  size_t matched = 0;       // KMP state
+  size_t segIndex = 0;      // which segments[] entry is currently being matched
+  size_t matched = 0;       // KMP state within segments[segIndex]
+  uint32_t wildcardGap = 0;  // bytes consumed since segIndex last advanced past a '*'
+  // Captured when segments[0] completes, so the eventual hit (once every segment has)
+  // reflects where the whole match started, not just where its last segment did.
+  uint32_t overallStart = 0;
+  uint32_t overallOffset = 0;
+  uint16_t overallParagraph = 0;
   bool candidate = false;   // a match ended on the previous byte; waiting for the next byte
   uint32_t candidateStart = 0;
   uint32_t candidateOffset = 0;

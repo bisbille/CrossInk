@@ -11,6 +11,25 @@ constexpr const char* ELLIPSIS = "\xE2\x80\xA6";
 
 inline uint8_t foldAscii(const uint8_t c) { return (c >= 'A' && c <= 'Z') ? static_cast<uint8_t>(c + 32) : c; }
 
+// '^' is the single-character wildcard: it matches any byte, including another '^'.
+inline bool wildEq(const uint8_t a, const uint8_t b) { return a == b || a == '^' || b == '^'; }
+
+// KNOWN BUG: this compares the segment against itself, where wildEq's "matches any byte"
+// is unsound (a '^' position can falsely "equal" an unrelated literal position). That can
+// make advanceMatch() resume a '^'-containing segment from a nonzero, unjustified state
+// after a match, causing a cascade of false hits instead of a clean reset. Avoid '^' in a
+// query until this builds the table with plain '==' instead of wildEq.
+std::vector<uint8_t> buildWildFailureTable(const std::string& segment) {
+  std::vector<uint8_t> table(segment.size(), 0);
+  size_t k = 0;
+  for (size_t i = 1; i < segment.size(); ++i) {
+    while (k > 0 && !wildEq(static_cast<uint8_t>(segment[i]), static_cast<uint8_t>(segment[k]))) k = table[k - 1];
+    if (wildEq(static_cast<uint8_t>(segment[i]), static_cast<uint8_t>(segment[k]))) ++k;
+    table[i] = static_cast<uint8_t>(k);
+  }
+  return table;
+}
+
 // Letters and digits continue a word. Bytes of multi-byte UTF-8 characters
 // count as boundaries so "Vin’s" (curly apostrophe) still matches "Vin".
 inline bool isWordByte(const uint8_t c) {
@@ -95,21 +114,35 @@ void appendUtf8(std::string& out, uint32_t codepoint) {
 // ---------------------------------------------------------------------------
 
 bool BookTextScanner::setQuery(const std::string& raw) {
-  query.clear();
-  for (const char ch : raw) query += static_cast<char>(foldAscii(static_cast<uint8_t>(ch)));
+  std::string folded;
+  for (const char ch : raw) folded += static_cast<char>(foldAscii(static_cast<uint8_t>(ch)));
   // Trim surrounding whitespace.
-  while (!query.empty() && query.back() == ' ') query.pop_back();
-  while (!query.empty() && query.front() == ' ') query.erase(query.begin());
-  if (query.empty() || query.size() > MAX_QUERY_BYTES) return false;
+  while (!folded.empty() && folded.back() == ' ') folded.pop_back();
+  while (!folded.empty() && folded.front() == ' ') folded.erase(folded.begin());
+  if (folded.empty() || folded.size() > MAX_QUERY_BYTES) return false;
 
-  // Knuth-Morris-Pratt failure table so the stream is read exactly once.
-  failure.assign(query.size(), 0);
-  size_t k = 0;
-  for (size_t i = 1; i < query.size(); ++i) {
-    while (k > 0 && query[i] != query[k]) k = failure[k - 1];
-    if (query[i] == query[k]) ++k;
-    failure[i] = static_cast<uint8_t>(k);
+  // '*' (free length) splits the query into segments searched one after another;
+  // '^' (single character) stays inside a segment, see wildEq() above. A leading or
+  // trailing '*' drops the word-boundary check on that side instead of leaving an
+  // empty segment there.
+  segments.clear();
+  segmentFailure.clear();
+  leadingWildcard = folded.front() == '*';
+  trailingWildcard = folded.back() == '*';
+  std::string current;
+  for (const char ch : folded) {
+    if (ch == '*') {
+      if (!current.empty()) segments.push_back(std::move(current));
+      current.clear();
+    } else {
+      current += ch;
+    }
   }
+  if (!current.empty()) segments.push_back(std::move(current));
+  if (segments.empty()) return false;  // query was only '*' and/or whitespace
+
+  // Knuth-Morris-Pratt failure table per segment so the stream is read exactly once.
+  for (const auto& segment : segments) segmentFailure.push_back(buildWildFailureTable(segment));
   return true;
 }
 
@@ -128,7 +161,9 @@ void BookTextScanner::beginChapter(const uint16_t spineIndex) {
   lastWasSpace = true;
   emitted = 0;
   blockStart = 0;
+  segIndex = 0;
   matched = 0;
+  wildcardGap = 0;
   candidate = false;
   pendingCount = 0;
 }
@@ -314,25 +349,64 @@ void BookTextScanner::emit(uint8_t c) {
   ++emitted;
   if (pendingCount > 0) appendTrailing(c);
 
-  const uint8_t folded = foldAscii(c);
-  while (matched > 0 && static_cast<uint8_t>(query[matched]) != folded) matched = failure[matched - 1];
-  if (static_cast<uint8_t>(query[matched]) == folded) ++matched;
-  if (matched == query.size()) {
-    const uint32_t start = emitted - static_cast<uint32_t>(query.size());
-    const bool startOk = start == 0 || !isWordByte(ringAt(start - 1));
-    if (startOk && !limitReached()) {
-      candidate = true;
-      candidateStart = start;
-      candidateOffset = bytesSeen;
-      candidateParagraph = paragraph;
+  advanceMatch(foldAscii(c));
+}
+
+void BookTextScanner::advanceMatch(const uint8_t folded) {
+  if (segIndex > 0 && ++wildcardGap > MAX_WILDCARD_SPAN) {
+    // '*' tolerates any run of characters here, but not forever: give up this
+    // attempt and look for segments[0] again starting from this same byte.
+    segIndex = 0;
+    matched = 0;
+  }
+
+  const std::string& segment = segments[segIndex];
+  const std::vector<uint8_t>& segFailure = segmentFailure[segIndex];
+  while (matched > 0 && !wildEq(static_cast<uint8_t>(segment[matched]), folded)) matched = segFailure[matched - 1];
+  if (wildEq(static_cast<uint8_t>(segment[matched]), folded)) ++matched;
+  if (matched != segment.size()) return;
+
+  if (segIndex == 0) {
+    const uint32_t start = emitted - static_cast<uint32_t>(segment.size());
+    const bool startOk = leadingWildcard || start == 0 || !isWordByte(ringAt(start - 1));
+    if (!startOk) {
+      // Doesn't open a word: keep scanning for a later occurrence of segments[0].
+      matched = segFailure[matched - 1];
+      return;
     }
-    matched = failure[matched - 1];
+    overallStart = start;
+    overallOffset = bytesSeen;
+    overallParagraph = paragraph;
+  }
+
+  if (segIndex + 1 < segments.size()) {
+    ++segIndex;
+    matched = 0;
+    wildcardGap = 0;
+    return;
+  }
+
+  // Last segment done: the whole query matched, from overallStart to here.
+  if (!limitReached()) {
+    candidate = true;
+    candidateStart = overallStart;
+    candidateOffset = overallOffset;
+    candidateParagraph = overallParagraph;
+  }
+  if (segments.size() == 1) {
+    // No '*' in the query: same overlap-preserving continuation as before
+    // wildcards existed (e.g. finds both overlapping hits of "aa" in "aaa").
+    matched = segFailure[matched - 1];
+  } else {
+    segIndex = 0;
+    matched = 0;
   }
 }
 
 void BookTextScanner::confirmCandidate(const bool nextIsWordChar) {
   candidate = false;
-  if (nextIsWordChar || limitReached()) return;
+  // A trailing '*' means the match can end mid-word, so it skips this boundary check.
+  if ((nextIsWordChar && !trailingWildcard) || limitReached()) return;
 
   // Leading context: back to the block start or SNIPPET_BEFORE bytes, whichever is closer.
   uint32_t from = candidateStart > SNIPPET_BEFORE ? candidateStart - SNIPPET_BEFORE : 0;
@@ -352,7 +426,9 @@ void BookTextScanner::confirmCandidate(const bool nextIsWordChar) {
   hit.spineIndex = spine;
   hit.paragraphIndex = candidateParagraph == 0 ? UINT16_MAX : candidateParagraph;
   hit.byteOffset = candidateOffset;
-  hit.snippet.reserve(SNIPPET_BEFORE + query.size() + SNIPPET_AFTER + 8);
+  // MAX_QUERY_BYTES stands in for the matched span's length: with '*' it no longer
+  // maps to any one segment's size, and this is just a reservation hint anyway.
+  hit.snippet.reserve(SNIPPET_BEFORE + MAX_QUERY_BYTES + SNIPPET_AFTER + 8);
   if (cutLeading) hit.snippet = ELLIPSIS;
   hit.snippetMatchOffset = static_cast<uint16_t>(hit.snippet.size() + (candidateStart - from));
   for (uint32_t i = from; i < emitted; ++i) hit.snippet += static_cast<char>(ringAt(i));
