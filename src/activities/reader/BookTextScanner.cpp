@@ -14,17 +14,17 @@ inline uint8_t foldAscii(const uint8_t c) { return (c >= 'A' && c <= 'Z') ? stat
 // '^' is the single-character wildcard: it matches any byte, including another '^'.
 inline bool wildEq(const uint8_t a, const uint8_t b) { return a == b || a == '^' || b == '^'; }
 
-// KNOWN BUG: this compares the segment against itself, where wildEq's "matches any byte"
-// is unsound (a '^' position can falsely "equal" an unrelated literal position). That can
-// make advanceMatch() resume a '^'-containing segment from a nonzero, unjustified state
-// after a match, causing a cascade of false hits instead of a clean reset. Avoid '^' in a
-// query until this builds the table with plain '==' instead of wildEq.
+// Builds the KMP failure table for the segment against itself: this must stay a strict
+// '==' (not wildEq), since wildEq's "matches any byte" is unsound here (a '^' position
+// would falsely "equal" an unrelated literal position), making advanceMatch() resume a
+// '^'-containing segment from a nonzero, unjustified state after a match. wildEq remains
+// correct (and required) everywhere this segment is compared against the real book text.
 std::vector<uint8_t> buildWildFailureTable(const std::string& segment) {
   std::vector<uint8_t> table(segment.size(), 0);
   size_t k = 0;
   for (size_t i = 1; i < segment.size(); ++i) {
-    while (k > 0 && !wildEq(static_cast<uint8_t>(segment[i]), static_cast<uint8_t>(segment[k]))) k = table[k - 1];
-    if (wildEq(static_cast<uint8_t>(segment[i]), static_cast<uint8_t>(segment[k]))) ++k;
+    while (k > 0 && static_cast<uint8_t>(segment[i]) != static_cast<uint8_t>(segment[k])) k = table[k - 1];
+    if (static_cast<uint8_t>(segment[i]) == static_cast<uint8_t>(segment[k])) ++k;
     table[i] = static_cast<uint8_t>(k);
   }
   return table;
