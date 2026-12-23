@@ -10613,10 +10613,15 @@ void EpubReaderActivity::resolveSearchHighlightOnJump(Section& section) {
 void EpubReaderActivity::drawSearchHighlight(const Page& page, const int fontId, const int orientedMarginTop,
                                              const int orientedMarginLeft) const {
   if (bookSearchSelection.selected < 0 ||
-      bookSearchSelection.selected >= static_cast<int>(bookSearchSelection.hits.size()) ||
-      renderer.getRenderMode() != GfxRenderer::BW) {
+      bookSearchSelection.selected >= static_cast<int>(bookSearchSelection.hits.size())) {
     return;
   }
+  // Unlike the clipping marker's dithered dots (a 1-bit-only trick for light gray), this is
+  // a plain black outline: redraw it on every render-mode pass, same as ordinary page text,
+  // instead of gating it to BW. Boards whose reading composition never actually displays
+  // that BW buffer on its own (only combines it into a grayscale pass) were otherwise
+  // left with no highlight at all, even though it was being drawn into a buffer that just
+  // never reached the panel.
   const uint16_t* hitContext = bookSearchSelection.hits[static_cast<size_t>(bookSearchSelection.selected)].context;
   std::vector<std::string> queryTokens;
   SearchText::wildcardTokens(searchHighlightQuery, queryTokens);
