@@ -10591,12 +10591,11 @@ void EpubReaderActivity::resolveSearchHighlightOnJump(Section& section) {
       bookSearchSelection.selected >= static_cast<int>(bookSearchSelection.hits.size())) {
     return;
   }
-  // BookTextScanner's '*'/'^' wildcards let a hit's matched text span a different
-  // number of real page words than the raw query has tokens, and SearchText::tokens
-  // would also mangle a leading/trailing '^' as edge punctuation. Rather than risk a
-  // wrong or misleading highlight, skip it (and the prev/next-result browsing that
-  // depends on it) for a wildcard query: the jump itself is unaffected either way.
-  if (searchHighlightQuery.find_first_of("*^") != std::string::npos) return;
+  // Browsing between results and back to the list matters more than the frame's precision,
+  // so this stays on even for a '*'/'^' query, where SearchText::tokens strips the wildcard
+  // as edge punctuation: the frame below is then best-effort (it may land on a different,
+  // still-real hit from the same list, or not show at all) rather than guaranteed exact.
+  searchHighlightActive = true;
   const uint16_t* hitContext = bookSearchSelection.hits[static_cast<size_t>(bookSearchSelection.selected)].context;
   std::vector<std::string> queryTokens;
   SearchText::tokens(searchHighlightQuery, queryTokens);
@@ -10604,7 +10603,6 @@ void EpubReaderActivity::resolveSearchHighlightOnJump(Section& section) {
   if (findSearchHighlightPageNear(renderer, SETTINGS.getReaderFontId(), section, queryTokens, hitContext,
                                  static_cast<uint16_t>(std::max(0, section.currentPage)), 8, foundPage)) {
     section.currentPage = foundPage;
-    searchHighlightActive = true;
   }
 }
 
