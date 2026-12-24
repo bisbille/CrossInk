@@ -13,7 +13,10 @@ namespace SearchText {
 // Lower-cases ASCII, removes soft hyphens and surrounding punctuation, folds
 // curly apostrophes to ' and turns dashes, curly double quotes and ellipses
 // into spaces (they separate words). The result may contain spaces.
-inline void normalizeWord(const char* word, std::string& out) {
+// `keepWildcards` spares a leading/trailing '*' or '^' from the edge-punctuation
+// trim: BookTextScanner's query wildcards would otherwise be stripped like any
+// other punctuation, which is right for book text but wrong for a search query.
+inline void normalizeWord(const char* word, std::string& out, const bool keepWildcards = false) {
   out.clear();
   for (const char* p = word; *p != '\0';) {
     const auto c = static_cast<unsigned char>(*p);
@@ -36,7 +39,8 @@ inline void normalizeWord(const char* word, std::string& out) {
     out.push_back(c < 0x80 ? static_cast<char>(std::tolower(c)) : static_cast<char>(c));
     ++p;
   }
-  const auto isEdgePunct = [](const char ch) {
+  const auto isEdgePunct = [keepWildcards](const char ch) {
+    if (keepWildcards && (ch == '*' || ch == '^')) return false;
     const auto u = static_cast<unsigned char>(ch);
     return u < 0x80 && (std::ispunct(u) || std::isspace(u));
   };
@@ -51,14 +55,14 @@ inline void normalizeWord(const char* word, std::string& out) {
 // again on spaces normalization introduced, e.g. an em-dash between two words
 // like "Galen" and "who" becomes two separate tokens: galen, who).
 template <typename Add>
-void forEachToken(const std::string& text, Add&& add) {
+void forEachToken(const std::string& text, Add&& add, const bool keepWildcards = false) {
   std::string normalized;
   size_t pos = 0;
   while (pos < text.size()) {
     const size_t space = text.find(' ', pos);
     const size_t end = space == std::string::npos ? text.size() : space;
     if (end > pos) {
-      normalizeWord(text.substr(pos, end - pos).c_str(), normalized);
+      normalizeWord(text.substr(pos, end - pos).c_str(), normalized, keepWildcards);
       size_t piece = 0;
       while (piece < normalized.size()) {
         const size_t gap = normalized.find(' ', piece);
@@ -76,11 +80,46 @@ inline void tokens(const std::string& text, std::vector<std::string>& out) {
   forEachToken(text, [&](std::string token) { out.push_back(std::move(token)); });
 }
 
+// Like tokens(), but for a search query rather than book text: keeps a '*'/'^'
+// wildcard so the on-page highlight locator can recognize a wildcard hit
+// (see wordMatchesWildcard below) instead of losing it to the edge-punctuation trim.
+inline void wildcardTokens(const std::string& text, std::vector<std::string>& out) {
+  out.clear();
+  forEachToken(text, [&](std::string token) { out.push_back(std::move(token)); }, true);
+}
+
 // A page word matches a search token when equal, or when it extends the token
 // with a possessive or compound ("galen's", "galen-like"), as the search does.
 inline bool wordMatches(const std::string& pageWord, const std::string& token) {
   if (pageWord.size() < token.size() || pageWord.compare(0, token.size(), token) != 0) return false;
   return pageWord.size() == token.size() || pageWord[token.size()] == '\'' || pageWord[token.size()] == '-';
+}
+
+// Like wordMatches, but the token may itself carry BookTextScanner's wildcards:
+// '^' matches any single character, '*' matches a free run (including empty),
+// and a leading/trailing '*' drops the whole-word boundary check on that side,
+// same as the live search. A token without '*'/'^' falls back to wordMatches(),
+// keeping its possessive/compound allowance. Classic glob two-pointer match.
+inline bool wordMatchesWildcard(const std::string& pageWord, const std::string& token) {
+  if (token.find_first_of("*^") == std::string::npos) return wordMatches(pageWord, token);
+  size_t t = 0, p = 0, star = std::string::npos, matchPos = 0;
+  while (t < pageWord.size()) {
+    if (p < token.size() && (token[p] == '^' || token[p] == pageWord[t])) {
+      ++t;
+      ++p;
+    } else if (p < token.size() && token[p] == '*') {
+      star = p;
+      matchPos = t;
+      ++p;
+    } else if (star != std::string::npos) {
+      p = star + 1;
+      t = ++matchPos;
+    } else {
+      return false;
+    }
+  }
+  while (p < token.size() && token[p] == '*') ++p;
+  return p == token.size();
 }
 
 // 16-bit fingerprint of a normalized word; never 0, which means "no word".

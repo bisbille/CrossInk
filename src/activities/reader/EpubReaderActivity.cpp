@@ -1029,7 +1029,7 @@ SearchWordMatch findSearchMatchOnPage(const GfxRenderer& renderer, const int fon
   for (size_t start = 0; start + qn <= n; ++start) {
     bool allMatch = true;
     for (size_t k = 0; k < qn; ++k) {
-      if (!SearchText::wordMatches(words[start + k].text, queryTokens[k])) {
+      if (!SearchText::wordMatchesWildcard(words[start + k].text, queryTokens[k])) {
         allMatch = false;
         break;
       }
@@ -10592,13 +10592,15 @@ void EpubReaderActivity::resolveSearchHighlightOnJump(Section& section) {
     return;
   }
   // Browsing between results and back to the list matters more than the frame's precision,
-  // so this stays on even for a '*'/'^' query, where SearchText::tokens strips the wildcard
-  // as edge punctuation: the frame below is then best-effort (it may land on a different,
-  // still-real hit from the same list, or not show at all) rather than guaranteed exact.
+  // so this stays on even for a '*'/'^' query. wildcardTokens/wordMatchesWildcard below
+  // make the frame itself wildcard-aware too, but a query whose '*' spans more real page
+  // words than it has tokens (rare: CrossInk's wildcards are typically used within a single
+  // word) is still only best-effort: it may land on a different, still-real hit from the
+  // same list, or not show at all.
   searchHighlightActive = true;
   const uint16_t* hitContext = bookSearchSelection.hits[static_cast<size_t>(bookSearchSelection.selected)].context;
   std::vector<std::string> queryTokens;
-  SearchText::tokens(searchHighlightQuery, queryTokens);
+  SearchText::wildcardTokens(searchHighlightQuery, queryTokens);
   uint16_t foundPage = 0;
   if (findSearchHighlightPageNear(renderer, SETTINGS.getReaderFontId(), section, queryTokens, hitContext,
                                  static_cast<uint16_t>(std::max(0, section.currentPage)), 8, foundPage)) {
