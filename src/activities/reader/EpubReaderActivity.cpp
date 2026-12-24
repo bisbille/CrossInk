@@ -52,6 +52,8 @@
 #include "../settings/KOReaderSettingsActivity.h"
 #include "AutoPageTurnInterval.h"
 #include "BookFontSystem.h"
+#include "BookSearchActivity.h"
+#include "BookSearchSelection.h"
 #include "BookStatsActivity.h"
 #include "BookStatsTracking.h"
 #include "ClipSelectionActivity.h"
@@ -83,6 +85,7 @@
 #include "ReaderRefreshScope.h"
 #include "ReaderRuling.h"
 #include "ReaderUtils.h"
+#include "SearchText.h"
 #include "ReadingPace.h"
 #include "ReadingSessionStats.h"
 #include "RecentBooksStore.h"
@@ -96,6 +99,7 @@
 #include "activities/settings/StatusBarSettingsActivity.h"
 #include "activities/util/ConfirmationActivity.h"
 #include "activities/util/IntervalSelectionActivity.h"
+#include "activities/util/KeyboardEntryActivity.h"
 #include "clippings/ClippingHighlightGeometry.h"
 #include "clippings/ClippingMatchTracker.h"
 #include "clippings/ClippingTextMatcher.h"
@@ -984,6 +988,135 @@ uint16_t resolveClippingJumpPage(Section& section, const Clipping& clipping, con
     findClippingPageNear(section, clippingText, resolvedPage, SEARCH_RADIUS, resolvedPage, expectedTableColumn);
   }
   return resolvedPage;
+}
+
+// Where on a page a search hit's word was found, in the same coordinates drawSearchHighlight
+// draws in. found is false when the query didn't match anything on this page.
+struct SearchWordMatch {
+  int x = 0;
+  int y = 0;
+  int width = 0;
+  int height = 0;
+  bool found = false;
+};
+
+// A search hit carries no exact position (unlike a clipping's cached source range), so the
+// word is found by text, scored against the hit's neighboring-word fingerprints (context,
+// built by SearchText::contextFromSnippet when the result was picked) to pick the right
+// occurrence when the query appears more than once on the page.
+SearchWordMatch findSearchMatchOnPage(const GfxRenderer& renderer, const int fontId, const Page& page,
+                                      const int orientedMarginTop, const int orientedMarginLeft,
+                                      const std::vector<std::string>& queryTokens, const uint16_t context[4]) {
+  struct PageWord {
+    std::string text;  // normalized; empty for punctuation-only/hidden layout tokens
+    uint16_t hash = 0;
+    int x = 0, y = 0, width = 0, height = 0;
+  };
+  std::vector<PageWord> words;
+  forEachVisiblePageWord(page, [&](const uint16_t, const PageTextLine& line, const TextBlock& block,
+                                   const size_t i) {
+    const auto wordIndex = static_cast<uint16_t>(i);
+    const char* word = block.wordText(wordIndex);
+    const bool hasEmSpace = hasEmSpacePrefix(word);
+    const char* visibleWord = word + (hasEmSpace ? 3 : 0);
+    PageWord pw;
+    SearchText::normalizeWord(visibleWord, pw.text);
+    if (!pw.text.empty()) {
+      const auto textStyle = static_cast<EpdFontFamily::Style>(block.wordStyle(wordIndex) & ~EpdFontFamily::UNDERLINE);
+      const int lineFontId = block.wordFontId(renderer, fontId, wordIndex);
+      const int skipX = hasEmSpace ? renderer.getTextAdvanceX(lineFontId, "\xe2\x80\x83", textStyle) : 0;
+      const PageWordGeometry geometry = pageWordGeometry(renderer, fontId, line, block, wordIndex);
+      const auto band = ClippingHighlightGeometry::lineBand(
+          orientedMarginTop + line.yPos - block.getBlockStyle().ruledTextOffset,
+          SETTINGS.ruledLines && line.lineHeight ? line.lineHeight : block.maxLineHeight(renderer, fontId),
+          line.lineHeight, SETTINGS.lineHeightPercent);
+      pw.hash = SearchText::wordHash(pw.text);
+      pw.x = orientedMarginLeft + line.xPos + geometry.xOffset + skipX;
+      pw.y = band.y;
+      pw.width = geometry.width - skipX;
+      pw.height = band.height;
+    }
+    words.push_back(std::move(pw));
+    return true;
+  });
+
+  SearchWordMatch result;
+  const size_t qn = queryTokens.size();
+  const size_t n = words.size();
+  if (qn == 0 || qn > n) return result;
+  int bestScore = -1;
+  size_t bestStart = 0, bestEnd = 0;
+  for (size_t start = 0; start + qn <= n; ++start) {
+    bool allMatch = true;
+    for (size_t k = 0; k < qn; ++k) {
+      if (!SearchText::wordMatchesWildcard(words[start + k].text, queryTokens[k])) {
+        allMatch = false;
+        break;
+      }
+    }
+    if (!allMatch) continue;
+    const size_t end = start + qn - 1;
+    int score = 0;
+    if (context[1] != 0 && start >= 1 && words[start - 1].hash == context[1]) ++score;
+    if (context[0] != 0 && start >= 2 && words[start - 2].hash == context[0]) ++score;
+    if (context[2] != 0 && end + 1 < n && words[end + 1].hash == context[2]) ++score;
+    if (context[3] != 0 && end + 2 < n && words[end + 2].hash == context[3]) ++score;
+    if (score > bestScore) {
+      bestScore = score;
+      bestStart = start;
+      bestEnd = end;
+    }
+  }
+  if (bestScore < 0) return result;
+
+  result.found = true;
+  result.x = words[bestStart].x;
+  result.y = words[bestStart].y;
+  int right = words[bestStart].x + words[bestStart].width;
+  int bottom = words[bestStart].y + words[bestStart].height;
+  for (size_t k = bestStart; k <= bestEnd; ++k) {
+    result.x = std::min(result.x, words[k].x);
+    result.y = std::min(result.y, words[k].y);
+    right = std::max(right, words[k].x + words[k].width);
+    bottom = std::max(bottom, words[k].y + words[k].height);
+  }
+  result.width = right - result.x;
+  result.height = bottom - result.y;
+  return result;
+}
+
+// Mirrors findClippingPageNear's alternating-outward scan: a search hit only gives an
+// approximate paragraph (like a clipping with no cached source range), so every page in
+// the window is checked by text instead of assuming the paragraph-resolved page is exact.
+bool findSearchHighlightPageNear(const GfxRenderer& renderer, const int fontId, Section& section,
+                                 const std::vector<std::string>& queryTokens, const uint16_t context[4],
+                                 const uint16_t center, const uint16_t radius, uint16_t& outPage) {
+  if (section.pageCount == 0 || queryTokens.empty()) return false;
+  const uint16_t pageCount = static_cast<uint16_t>(section.pageCount);
+  const uint16_t clampedCenter = clampSectionPage(center, pageCount);
+  const auto pageHasMatch = [&](const uint16_t candidate) {
+    auto loadedPage = section.loadPage(candidate);
+    return loadedPage && findSearchMatchOnPage(renderer, fontId, *loadedPage, 0, 0, queryTokens, context).found;
+  };
+  if (pageHasMatch(clampedCenter)) {
+    outPage = clampedCenter;
+    return true;
+  }
+  for (uint16_t distance = 1; distance <= radius; ++distance) {
+    if (clampedCenter >= distance) {
+      const uint16_t before = static_cast<uint16_t>(clampedCenter - distance);
+      if (pageHasMatch(before)) {
+        outPage = before;
+        return true;
+      }
+    }
+    const uint32_t after = static_cast<uint32_t>(clampedCenter) + distance;
+    if (after < pageCount && pageHasMatch(static_cast<uint16_t>(after))) {
+      outPage = static_cast<uint16_t>(after);
+      return true;
+    }
+  }
+  return false;
 }
 
 ToastRect computeToastRect(const GfxRenderer& renderer, const char* msg) {
@@ -4017,6 +4150,30 @@ void EpubReaderActivity::loop() {
   if (!atEndOfBook && replayDeferredFootnoteTap()) return;
 #endif
 
+#if !CROSSINK_APP_CAP_TOUCH
+  // Boards with real, distinct front buttons (X3, X4 de base, X4 Classic): while browsing a
+  // search result, Back/Confirm temporarily mean "back to list"/"stay here" instead of their
+  // usual go-home/open-menu actions. Take over fully (including while held) so neither
+  // button's long-press quick action can fire in the meantime. Left/Right are handled further
+  // below via readerButtonShortcuts (the "side.front" branch), since on this board they already
+  // turn pages through that same path.
+  if (searchHighlightActive) {
+    if (confirmReleased) {
+      searchHighlightActive = false;
+      requestUpdate();
+      return;
+    }
+    if (wasBackReleased()) {
+      openSearchResultsList();
+      return;
+    }
+    if (mappedInput.isPressed(MappedInputManager::Button::Confirm) ||
+        mappedInput.isPressed(MappedInputManager::Button::Back)) {
+      return;
+    }
+  }
+#endif
+
   if (automaticPageTurnActive && !endOfBookMenuOpen) {
     if (confirmReleased || (!touch.prev && !touch.next && wasBackReleased()) ||
         ReaderUtils::isTouchMenuGesture(mappedInput)) {
@@ -4131,6 +4288,30 @@ void EpubReaderActivity::loop() {
         else
           mappedInput.suppressNextSideRelease(side.up ? MappedInputManager::Button::Up
                                                       : MappedInputManager::Button::Down);
+      }
+      // While browsing a search result, these buttons temporarily mean something else.
+      // On boards with real, distinct front buttons (X3, X4 de base, X4 Classic), Left/Right
+      // already turn pages here: repurpose them directly as previous/next match (Back/Confirm
+      // cover "back to list"/"stay", handled separately, see the !CROSSINK_APP_CAP_TOUCH block
+      // above). On the X4 Pro's 2 side buttons only (see Ctrl. > Boutons lateraux for the usual
+      // Short/Long-Press actions overridden here): Gauche/Haut Short = back to the results list,
+      // Long = previous match; Droite/Bas Short = stay here (leave search mode), Long = next
+      // match. Either way this ignores whatever the user has these buttons configured to do, so
+      // it always behaves the same regardless of personal button settings.
+      if (searchHighlightActive) {
+        if (side.front) {
+          stepSearchResult(!side.up);
+          return;
+        }
+        if (side.longPress) {
+          stepSearchResult(!side.up);
+        } else if (side.up) {
+          openSearchResultsList();
+        } else {
+          searchHighlightActive = false;
+          requestUpdate();
+        }
+        return;
       }
       switch (side.action) {
         case CrossPointSettings::SIDE_PREVIOUS_CHAPTER:
@@ -4708,6 +4889,56 @@ void EpubReaderActivity::onReaderMenuConfirm(EpubReaderMenuAction action, const 
         } else {
           requestUpdate();
         }
+      });
+      break;
+    }
+    case EpubReaderMenuAction::SEARCH_BOOK: {
+      pauseReadingPaceTimer("book_search_query");
+      auto keyboard = makeUniqueNoThrow<KeyboardEntryActivity>(renderer, mappedInput, tr(STR_SEARCH));
+      if (!keyboard) {
+        LOG_ERR("ERS", "OOM: search keyboard");
+        resumeReadingPaceTimer("book_search_query_oom");
+        requestUpdate();
+        break;
+      }
+      startActivityForResult(std::move(keyboard), [this, returnToReaderMenu](const ActivityResult& result) {
+        const std::string queryText = result.isCancelled ? std::string() : std::get<KeyboardResult>(result.data).text;
+        if (queryText.empty()) {
+          resumeReadingPaceTimer("book_search_query_cancel");
+          if (returnToReaderMenu) {
+            openReaderMenu();
+          } else {
+            requestUpdate();
+          }
+          return;
+        }
+        // This menu item always starts a fresh search; drop any list kept from an
+        // earlier one so the new query can't be answered with stale results.
+        bookSearchSelection.releaseList();
+        auto search = makeUniqueNoThrow<BookSearchActivity>(renderer, mappedInput, epub, queryText, &bookSearchSelection);
+        if (!search) {
+          LOG_ERR("ERS", "OOM: book search activity");
+          resumeReadingPaceTimer("book_search_oom");
+          requestUpdate();
+          return;
+        }
+        pauseReadingPaceTimer("book_search");
+        startActivityForResult(std::move(search), [this, returnToReaderMenu,
+                                                   queryText](const ActivityResult& searchResult) {
+          if (!searchResult.isCancelled) {
+            const auto& bm = std::get<BookmarkResult>(searchResult.data);
+            searchHighlightQuery = queryText;
+            captureSearchOrigin();
+            jumpToSearchHit(bm);
+            return;
+          }
+          resumeReadingPaceTimer("book_search_cancel");
+          if (returnToReaderMenu) {
+            openReaderMenu();
+            return;
+          }
+          requestUpdate();
+        });
       });
       break;
     }
@@ -6965,6 +7196,8 @@ bool EpubReaderActivity::isAtBookStart() const {
 }
 
 void EpubReaderActivity::pageTurn(RenderLock& lock, bool isForwardTurn, const char* source) {
+  // A search highlight only makes sense on the page it was found on; any page turn leaves it.
+  searchHighlightActive = false;
   if (!activeFootnotePreview) statusBarRelayoutOffset.reset();
   if (!isForwardTurn && isAtBookStart()) {
     clearPendingManualPageTurns();
@@ -7789,6 +8022,10 @@ void EpubReaderActivity::render(RenderLock&& lock) {
         const uint16_t fallbackPage = static_cast<uint16_t>(std::max(0, section->currentPage));
         section->currentPage = resolveParagraphJumpPage(*section, pendingParagraphIndex, fallbackPage);
         LOG_DBG("ERS", "Resolved paragraph %u to page %d", pendingParagraphIndex, section->currentPage);
+      }
+      if (pendingSearchHighlightResolve) {
+        pendingSearchHighlightResolve = false;
+        resolveSearchHighlightOnJump(*section);
       }
       pendingClippingIndex = UINT16_MAX;
       pendingParagraphIndex = UINT16_MAX;
@@ -8700,6 +8937,7 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int fo
 #endif
   const auto finalizeBufferComposition = [&]() {
     drawClippingHighlights(*page, fontId, orientedMarginTop, orientedMarginLeft);
+    if (searchHighlightActive) drawSearchHighlight(*page, fontId, orientedMarginTop, orientedMarginLeft);
     drawPublisherPageMarkers(renderer, *page, orientedMarginTop, contentBottom, foregroundBlack);
 #if CROSSINK_APP_CAP_TOUCH
     if (activeFootnotePreview) {
@@ -8714,6 +8952,18 @@ bool EpubReaderActivity::renderContents(std::unique_ptr<Page> page, const int fo
       const auto visible = [](const char* label) { return label && *label ? label : nullptr; };
       GUI.drawButtonHints(renderer, visible(labels.btn1), visible(labels.btn2), visible(labels.btn3),
                           visible(labels.btn4), true);
+    } else if (searchHighlightActive && renderer.getRenderMode() == GfxRenderer::BW) {
+      // Back/Confirm/Left/Right temporarily mean something else while browsing a search
+      // result (see the input handling above); this board already surfaces button hints
+      // during reading, unlike the X4 Pro, so show the reassignment the same way.
+      const auto orientation = renderer.getOrientation();
+      const bool isLandscape = orientation == GfxRenderer::Orientation::LandscapeClockwise ||
+                               orientation == GfxRenderer::Orientation::LandscapeCounterClockwise;
+      const char* previousLabel = isLandscape ? tr(STR_DIR_UP) : tr(STR_DIR_LEFT);
+      const char* nextLabel = isLandscape ? tr(STR_DIR_DOWN) : tr(STR_DIR_RIGHT);
+      const auto labels = mappedInput.mapLabels(mappedInput.withBackArrow(tr(STR_BACK)), tr(STR_STAY_HERE),
+                                                previousLabel, nextLabel);
+      GUI.drawButtonHints(renderer, labels.btn1, labels.btn2, labels.btn3, labels.btn4, true);
     }
 #endif
   };
@@ -9312,6 +9562,133 @@ void EpubReaderActivity::drawClippingHighlights(const Page& page, const int font
       hasPreviousHighlight = false;
     }
     return true;
+  });
+}
+
+void EpubReaderActivity::resolveSearchHighlightOnJump(Section& section) {
+  if (bookSearchSelection.selected < 0 ||
+      bookSearchSelection.selected >= static_cast<int>(bookSearchSelection.hits.size())) {
+    return;
+  }
+  // Browsing between results and back to the list matters more than the frame's precision,
+  // so this stays on even for a '*'/'^' query. wildcardTokens/wordMatchesWildcard below
+  // make the frame itself wildcard-aware too, but a query whose '*' spans more real page
+  // words than it has tokens (rare: CrossInk's wildcards are typically used within a single
+  // word) is still only best-effort: it may land on a different, still-real hit from the
+  // same list, or not show at all.
+  searchHighlightActive = true;
+  const uint16_t* hitContext = bookSearchSelection.hits[static_cast<size_t>(bookSearchSelection.selected)].context;
+  std::vector<std::string> queryTokens;
+  SearchText::wildcardTokens(searchHighlightQuery, queryTokens);
+  uint16_t foundPage = 0;
+  if (findSearchHighlightPageNear(renderer, SETTINGS.getReaderFontId(), section, queryTokens, hitContext,
+                                 static_cast<uint16_t>(std::max(0, section.currentPage)), 8, foundPage)) {
+    section.currentPage = foundPage;
+  }
+}
+
+void EpubReaderActivity::drawSearchHighlight(const Page& page, const int fontId, const int orientedMarginTop,
+                                             const int orientedMarginLeft) const {
+  if (bookSearchSelection.selected < 0 ||
+      bookSearchSelection.selected >= static_cast<int>(bookSearchSelection.hits.size()) ||
+      renderer.getRenderMode() != GfxRenderer::BW) {
+    return;
+  }
+  const uint16_t* hitContext = bookSearchSelection.hits[static_cast<size_t>(bookSearchSelection.selected)].context;
+  std::vector<std::string> queryTokens;
+  SearchText::wildcardTokens(searchHighlightQuery, queryTokens);
+  const SearchWordMatch match =
+      findSearchMatchOnPage(renderer, fontId, page, orientedMarginTop, orientedMarginLeft, queryTokens, hitContext);
+  if (!match.found || match.width <= 0 || match.height <= 0) return;
+
+  // Double outline, like the Lookup cursor's inversion is too strong for a result the user
+  // didn't ask to select, and the clipping marker's dithered dots are too easy to miss here.
+  renderer.drawRect(match.x - 3, match.y, match.width + 6, match.height, true);
+  renderer.drawRect(match.x - 2, match.y + 1, match.width + 4, match.height - 2, true);
+}
+
+void EpubReaderActivity::jumpToSearchHit(const BookmarkResult& bm, const bool resolveHighlight) {
+  RenderLock lock(*this);
+  clearFootnotePreviewState();
+  searchHighlightActive = false;
+  pendingSearchHighlightResolve = false;
+  if (section && currentSpineIndex == bm.spineIndex) {
+    bool resolved = false;
+    const uint16_t fallbackPage =
+        pageFromStoredProgress(bm.progress, static_cast<uint16_t>(section->estimatedTotalPages()));
+    if (bm.paragraphIndex != UINT16_MAX) {
+      section->currentPage = resolveParagraphJumpPage(*section, bm.paragraphIndex, fallbackPage);
+      resolved = true;
+    }
+    if (!resolved) {
+      section->currentPage = fallbackPage;
+    }
+    if (resolveHighlight) resolveSearchHighlightOnJump(*section);
+    nextPageNumber = section->currentPage;
+    pendingPercentJump = false;
+    pendingParagraphIndex = UINT16_MAX;
+  } else {
+    currentSpineIndex = bm.spineIndex;
+    pendingSpineProgress = bm.progress;
+    pendingParagraphIndex = bm.paragraphIndex;
+    pendingPercentJump = true;
+    pendingSearchHighlightResolve = resolveHighlight;
+    section.reset();
+  }
+  armReadingPaceWarmup("book_search_jump");
+  pauseReadingPaceTimer("book_search_jump");
+  requestUpdate();
+}
+
+void EpubReaderActivity::captureSearchOrigin() {
+  const int originPageCount = section ? section->estimatedTotalPages() : 0;
+  searchOrigin.spineIndex = static_cast<uint16_t>(currentSpineIndex);
+  searchOrigin.progress = (section && originPageCount > 0)
+                              ? static_cast<float>(section->currentPage) / static_cast<float>(originPageCount)
+                              : 0.0f;
+  searchOrigin.paragraphIndex = UINT16_MAX;
+  if (section) {
+    if (const auto pIdx = section->getParagraphIndexForPage(static_cast<uint16_t>(section->currentPage))) {
+      searchOrigin.paragraphIndex = *pIdx;
+    }
+  }
+}
+
+void EpubReaderActivity::returnToSearchOrigin() {
+  bookSearchSelection.selected = -1;
+  bookSearchSelection.releaseList();
+  jumpToSearchHit(searchOrigin, /*resolveHighlight=*/false);
+}
+
+void EpubReaderActivity::stepSearchResult(const bool forward) {
+  const int count = static_cast<int>(bookSearchSelection.hits.size());
+  if (count == 0 || bookSearchSelection.selected < 0) return;
+  const int next = bookSearchSelection.selected + (forward ? 1 : -1);
+  // No wraparound: stepping past either end of the list simply does nothing.
+  if (next < 0 || next >= count) return;
+  bookSearchSelection.selected = next;
+  const auto& hit = bookSearchSelection.hits[static_cast<size_t>(next)];
+  jumpToSearchHit(BookmarkResult{hit.spineIndex, hit.chapterProgress, hit.paragraphIndex});
+}
+
+void EpubReaderActivity::openSearchResultsList() {
+  // listHits is only non-empty right after a pick, which is the only time this is reachable.
+  if (bookSearchSelection.listHits.empty()) return;
+  auto search =
+      makeUniqueNoThrow<BookSearchActivity>(renderer, mappedInput, epub, searchHighlightQuery, &bookSearchSelection);
+  if (!search) {
+    LOG_ERR("ERS", "OOM: book search activity (reopen)");
+    requestUpdate();
+    return;
+  }
+  pauseReadingPaceTimer("book_search_reopen");
+  startActivityForResult(std::move(search), [this](const ActivityResult& searchResult) {
+    if (!searchResult.isCancelled) {
+      const auto& bm = std::get<BookmarkResult>(searchResult.data);
+      jumpToSearchHit(bm);
+      return;
+    }
+    returnToSearchOrigin();
   });
 }
 

@@ -3,6 +3,7 @@
 ### Added
 
 - Add optional **Exact Page Count** and **Local Stable Page Number** items to either EPUB reader status bar. Exact Page Count shows the real page total once Prepare Books While Charging has fully laid out the book for your current settings. Local Stable Page Number is based on word counts instead, so it survives font, margin and layout changes, for any EPUB even without official stable page numbers.
+- Add **Search Book** to the EPUB reader's More menu: search the whole book for a word or phrase and jump straight to any match (based on thefamousmoe/CrossMoe's search feature).
 
 ### Changed
 

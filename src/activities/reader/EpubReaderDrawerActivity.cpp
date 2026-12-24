@@ -2007,6 +2007,9 @@ void EpubReaderDrawerActivity::activateRow(const RowId row) {
     case RowId::ViewClippings:
       action = EpubReaderMenuAction::VIEW_CLIPPINGS;
       break;
+    case RowId::SearchBook:
+      action = EpubReaderMenuAction::SEARCH_BOOK;
+      break;
     case RowId::ResetReadingPace:
       action = EpubReaderMenuAction::RESET_READING_PACE;
       break;
@@ -3291,6 +3294,8 @@ const char* EpubReaderDrawerActivity::rowLabel(const RowId row) const {
       return tr(STR_GO_TO_PERCENT);
     case RowId::GoToStablePage:
       return tr(STR_GO_TO_STABLE_PAGE);
+    case RowId::SearchBook:
+      return tr(STR_SEARCH_BOOK);
     case RowId::BookmarkToggle:
       return isCurrentPageBookmarked ? tr(STR_REMOVE_BOOKMARK) : tr(STR_ADD_BOOKMARK);
     case RowId::ViewBookmarks:
