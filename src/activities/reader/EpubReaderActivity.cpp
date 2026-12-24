@@ -10617,7 +10617,7 @@ void EpubReaderActivity::drawSearchHighlight(const Page& page, const int fontId,
   }
   const uint16_t* hitContext = bookSearchSelection.hits[static_cast<size_t>(bookSearchSelection.selected)].context;
   std::vector<std::string> queryTokens;
-  SearchText::tokens(searchHighlightQuery, queryTokens);
+  SearchText::wildcardTokens(searchHighlightQuery, queryTokens);
   const SearchWordMatch match =
       findSearchMatchOnPage(renderer, fontId, page, orientedMarginTop, orientedMarginLeft, queryTokens, hitContext);
   if (!match.found || match.width <= 0 || match.height <= 0) return;
