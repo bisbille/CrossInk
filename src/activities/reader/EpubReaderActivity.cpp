@@ -980,6 +980,18 @@ struct SearchWordMatch {
   int width = 0;
   int height = 0;
   bool found = false;
+  // Set when a line-wrap hyphen split the matched word across two adjacent page words
+  // (e.g. "zensun-"/"ni"): x/y/width/height is the first fragment, these are the second,
+  // so the caller can outline both instead of one box spanning the gap between the lines.
+  bool splitAcrossLines = false;
+  int x2 = 0;
+  int y2 = 0;
+  int width2 = 0;
+  int height2 = 0;
+  // Context-matching score of the chosen candidate (-1 when none found), so a caller
+  // picking between several PAGES (not just between candidates on one page) can tell a
+  // confirmed match from a coincidental same-word hit elsewhere in the book.
+  int score = -1;
 };
 
 // A search hit carries no exact position (unlike a clipping's cached source range), so the
@@ -993,6 +1005,10 @@ SearchWordMatch findSearchMatchOnPage(const GfxRenderer& renderer, const int fon
     std::string text;  // normalized; empty for punctuation-only/hidden layout tokens
     uint16_t hash = 0;
     int x = 0, y = 0, width = 0, height = 0;
+    // True when a line wrap inserted a hyphen after this word, splitting one logical
+    // word into this fragment and the next PageWord (same mechanism the clipping
+    // highlighter already uses via ClippingTextMatcher, see matchPageWordToToken above).
+    bool hyphenContinues = false;
   };
   std::vector<PageWord> words;
   forEachVisiblePageWord(page, [&](const uint16_t, const PageTextLine& line, const TextBlock& block,
@@ -1002,6 +1018,7 @@ SearchWordMatch findSearchMatchOnPage(const GfxRenderer& renderer, const int fon
     const bool hasEmSpace = hasEmSpacePrefix(word);
     const char* visibleWord = word + (hasEmSpace ? 3 : 0);
     PageWord pw;
+    pw.hyphenContinues = block.wordEndsWithInsertedHyphen(wordIndex);
     SearchText::normalizeWord(visibleWord, pw.text);
     if (!pw.text.empty()) {
       const auto textStyle = static_cast<EpdFontFamily::Style>(block.wordStyle(wordIndex) & ~EpdFontFamily::UNDERLINE);
@@ -1028,30 +1045,77 @@ SearchWordMatch findSearchMatchOnPage(const GfxRenderer& renderer, const int fon
   if (qn == 0 || qn > n) return result;
   int bestScore = -1;
   size_t bestStart = 0, bestEnd = 0;
+  bool bestIsSplit = false;
   for (size_t start = 0; start + qn <= n; ++start) {
     bool allMatch = true;
+    bool isSplit = false;
     for (size_t k = 0; k < qn; ++k) {
-      if (!SearchText::wordMatchesWildcard(words[start + k].text, queryTokens[k])) {
-        allMatch = false;
-        break;
+      if (SearchText::wordMatchesWildcard(words[start + k].text, queryTokens[k])) continue;
+      // Single-word queries only: a line-wrap hyphen can split the one word being
+      // searched for across this fragment and the next (e.g. "zensun-"/"ni"). Try the
+      // joined pair before giving up on this position; a multi-word query landing on a
+      // hyphenated word is rare enough here that it stays unhandled for now.
+      if (qn == 1 && words[start + k].hyphenContinues && start + k + 1 < n &&
+          SearchText::wordMatchesWildcard(words[start + k].text + words[start + k + 1].text, queryTokens[k])) {
+        isSplit = true;
+        continue;
       }
+      allMatch = false;
+      break;
     }
     if (!allMatch) continue;
-    const size_t end = start + qn - 1;
+    const size_t end = start + qn - 1 + (isSplit ? 1 : 0);
     int score = 0;
-    if (context[1] != 0 && start >= 1 && words[start - 1].hash == context[1]) ++score;
-    if (context[0] != 0 && start >= 2 && words[start - 2].hash == context[0]) ++score;
-    if (context[2] != 0 && end + 1 < n && words[end + 1].hash == context[2]) ++score;
-    if (context[3] != 0 && end + 2 < n && words[end + 2].hash == context[3]) ++score;
+    // Context words are matched against the hit's recorded fingerprint (2 words before,
+    // 2 after). A line-wrap hyphen can split one of those neighboring words too, not just
+    // the query word handled above: join it with its other half first, same convention,
+    // so a context word broken across lines still counts as one instead of shifting every
+    // position behind it and matching nothing.
+    uint16_t before1Hash = 0, before2Hash = 0, after1Hash = 0, after2Hash = 0;
+    if (start >= 2 && words[start - 2].hyphenContinues) {
+      before1Hash = SearchText::wordHash(words[start - 2].text + words[start - 1].text);
+      if (start >= 3) before2Hash = words[start - 3].hash;
+    } else {
+      if (start >= 1) before1Hash = words[start - 1].hash;
+      if (start >= 2) before2Hash = words[start - 2].hash;
+    }
+    if (end + 2 < n && words[end + 1].hyphenContinues) {
+      after1Hash = SearchText::wordHash(words[end + 1].text + words[end + 2].text);
+      if (end + 3 < n) after2Hash = words[end + 3].hash;
+    } else {
+      if (end + 1 < n) after1Hash = words[end + 1].hash;
+      if (end + 2 < n) after2Hash = words[end + 2].hash;
+    }
+    if (context[1] != 0 && before1Hash == context[1]) ++score;
+    if (context[0] != 0 && before2Hash == context[0]) ++score;
+    if (context[2] != 0 && after1Hash == context[2]) ++score;
+    if (context[3] != 0 && after2Hash == context[3]) ++score;
     if (score > bestScore) {
       bestScore = score;
       bestStart = start;
       bestEnd = end;
+      bestIsSplit = isSplit;
     }
   }
   if (bestScore < 0) return result;
 
   result.found = true;
+  result.score = bestScore;
+  if (bestIsSplit) {
+    // Report both fragments separately rather than merging them into one box: they sit
+    // on different lines, so a single bounding box would stretch across whatever text
+    // falls between those lines.
+    result.x = words[bestStart].x;
+    result.y = words[bestStart].y;
+    result.width = words[bestStart].width;
+    result.height = words[bestStart].height;
+    result.splitAcrossLines = true;
+    result.x2 = words[bestStart + 1].x;
+    result.y2 = words[bestStart + 1].y;
+    result.width2 = words[bestStart + 1].width;
+    result.height2 = words[bestStart + 1].height;
+    return result;
+  }
   result.x = words[bestStart].x;
   result.y = words[bestStart].y;
   int right = words[bestStart].x + words[bestStart].width;
@@ -1076,29 +1140,45 @@ bool findSearchHighlightPageNear(const GfxRenderer& renderer, const int fontId, 
   if (section.pageCount == 0 || queryTokens.empty()) return false;
   const uint16_t pageCount = static_cast<uint16_t>(section.pageCount);
   const uint16_t clampedCenter = clampSectionPage(center, pageCount);
-  const auto pageHasMatch = [&](const uint16_t candidate) {
+  int bestScore = -1;
+  uint16_t bestPage = clampedCenter;
+  // A match with no context confirmation at all (score 0) is the signature of a coincidental
+  // same-word hit on the wrong page (seen when the resolved paragraph spans several pages, or
+  // when the paragraph itself is very large, e.g. a glossary): keep looking within the radius
+  // for a page that actually confirms the surrounding words. Any confirmed match (score > 0)
+  // is accepted immediately, so the common, unambiguous case still costs a single page load,
+  // same as before this change.
+  const auto considerPage = [&](const uint16_t candidate) {
     auto loadedPage = section.loadPage(candidate);
-    return loadedPage && findSearchMatchOnPage(renderer, fontId, *loadedPage, 0, 0, queryTokens, context).found;
+    if (!loadedPage) return false;
+    const SearchWordMatch match = findSearchMatchOnPage(renderer, fontId, *loadedPage, 0, 0, queryTokens, context);
+    if (match.found && match.score > bestScore) {
+      bestScore = match.score;
+      bestPage = candidate;
+    }
+    return match.found && match.score > 0;
   };
-  if (pageHasMatch(clampedCenter)) {
-    outPage = clampedCenter;
+  if (considerPage(clampedCenter)) {
+    outPage = bestPage;
     return true;
   }
   for (uint16_t distance = 1; distance <= radius; ++distance) {
     if (clampedCenter >= distance) {
       const uint16_t before = static_cast<uint16_t>(clampedCenter - distance);
-      if (pageHasMatch(before)) {
-        outPage = before;
+      if (considerPage(before)) {
+        outPage = bestPage;
         return true;
       }
     }
     const uint32_t after = static_cast<uint32_t>(clampedCenter) + distance;
-    if (after < pageCount && pageHasMatch(static_cast<uint16_t>(after))) {
-      outPage = static_cast<uint16_t>(after);
+    if (after < pageCount && considerPage(static_cast<uint16_t>(after))) {
+      outPage = bestPage;
       return true;
     }
   }
-  return false;
+  if (bestScore < 0) return false;
+  outPage = bestPage;
+  return true;
 }
 
 ToastRect computeToastRect(const GfxRenderer& renderer, const char* msg) {
@@ -10633,6 +10713,12 @@ void EpubReaderActivity::drawSearchHighlight(const Page& page, const int fontId,
   // didn't ask to select, and the clipping marker's dithered dots are too easy to miss here.
   renderer.drawRect(match.x - 3, match.y, match.width + 6, match.height, true);
   renderer.drawRect(match.x - 2, match.y + 1, match.width + 4, match.height - 2, true);
+  // A line-wrap hyphen split the match across two lines: outline the continuation
+  // fragment too, instead of a single box stretching across the line in between.
+  if (match.splitAcrossLines && match.width2 > 0 && match.height2 > 0) {
+    renderer.drawRect(match.x2 - 3, match.y2, match.width2 + 6, match.height2, true);
+    renderer.drawRect(match.x2 - 2, match.y2 + 1, match.width2 + 4, match.height2 - 2, true);
+  }
 }
 
 void EpubReaderActivity::jumpToSearchHit(const BookmarkResult& bm, const bool resolveHighlight) {
