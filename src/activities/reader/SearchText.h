@@ -11,8 +11,10 @@
 namespace SearchText {
 
 // Lower-cases ASCII, removes soft hyphens and surrounding punctuation, folds
-// curly apostrophes to ' and turns dashes, curly double quotes and ellipses
-// into spaces (they separate words). The result may contain spaces.
+// curly apostrophes to ' and turns dashes, curly double quotes, ellipses and
+// non-breaking spaces into spaces (they separate words, matching how the page
+// layout already splits around a non-breaking space, e.g. French « word »).
+// The result may contain spaces.
 // `keepWildcards` spares a leading/trailing '*' or '^' from the edge-punctuation
 // trim: BookTextScanner's query wildcards would otherwise be stripped like any
 // other punctuation, which is right for book text but wrong for a search query.
@@ -21,6 +23,11 @@ inline void normalizeWord(const char* word, std::string& out, const bool keepWil
   for (const char* p = word; *p != '\0';) {
     const auto c = static_cast<unsigned char>(*p);
     if (c == 0xC2 && static_cast<unsigned char>(p[1]) == 0xAD) {  // soft hyphen
+      p += 2;
+      continue;
+    }
+    if (c == 0xC2 && static_cast<unsigned char>(p[1]) == 0xA0) {  // non-breaking space: separates words
+      out.push_back(' ');
       p += 2;
       continue;
     }
